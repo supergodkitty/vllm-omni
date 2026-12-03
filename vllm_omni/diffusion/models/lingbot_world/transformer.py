@@ -103,6 +103,7 @@ class _LingBotRMSNorm(nn.Module):
     def __init__(self, hidden_size: int, eps: float) -> None:
         super().__init__()
         self.eps = eps
+        self.use_npu_kernel = False
         self.weight = nn.Parameter(torch.ones(hidden_size))
         set_weight_attrs(self.weight, {"weight_loader": self.weight_loader})
 
@@ -125,6 +126,22 @@ class _LingBotRMSNorm(nn.Module):
 
     def forward(self, value: torch.Tensor) -> torch.Tensor:
         tp_size = get_tensor_model_parallel_world_size()
+        if (
+            self.use_npu_kernel
+            and tp_size == 1
+            and value.device.type == "npu"
+            and value.dtype in (torch.float16, torch.bfloat16, torch.float32)
+            and self.weight.dtype in (value.dtype, torch.float32)
+        ):
+            import torch_npu
+
+            output, _ = torch_npu.npu_rms_norm(
+                value,
+                self.weight,
+                epsilon=self.eps,
+            )
+            return output
+
         value_float = value.float()
         sum_of_squares = value_float.pow(2).sum(dim=-1, keepdim=True)
         element_count = value.shape[-1]
@@ -1002,6 +1019,11 @@ class CausalLingBotWorldTransformer3DModel(nn.Module):
         # One static-address buffer per shape for the per-token timestep
         # projection; see _stage_timestep_projection.
         self._timestep_projection_buffers: dict[tuple[tuple[int, ...], torch.dtype, torch.device], torch.Tensor] = {}
+
+    def enable_npu_qk_rmsnorm(self) -> None:
+        for module in self.modules():
+            if isinstance(module, _LingBotRMSNorm):
+                module.use_npu_kernel = True
 
     def _stage_timestep_projection(self, projection: torch.Tensor) -> torch.Tensor:
         """Hand the blocks the timestep projection from a buffer whose address never changes.
