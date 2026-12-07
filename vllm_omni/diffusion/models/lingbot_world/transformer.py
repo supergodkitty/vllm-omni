@@ -133,14 +133,9 @@ class _LingBotRMSNorm(nn.Module):
             and value.dtype in (torch.float16, torch.bfloat16, torch.float32)
             and self.weight.dtype in (value.dtype, torch.float32)
         ):
-            import torch_npu
+            from vllm_omni.platforms.npu.models.lingbot_world.norm import projection_rms_norm
 
-            output, _ = torch_npu.npu_rms_norm(
-                value,
-                self.weight,
-                epsilon=self.eps,
-            )
-            return output
+            return projection_rms_norm(value, self.weight, self.eps)
 
         value_float = value.float()
         sum_of_squares = value_float.pow(2).sum(dim=-1, keepdim=True)
